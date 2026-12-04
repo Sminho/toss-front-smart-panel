@@ -109,7 +109,7 @@ public final class MotionMonitorService extends Service {
         Notification notification = new NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setContentTitle("토스 스마트 패널")
-            .setContentText("전면 카메라로 움직임 감지 중")
+            .setContentText("카메라로 움직임 감지 중")
             .setContentIntent(pending)
             .addAction(android.R.drawable.ic_media_pause, "감지 중지", stopPending)
             .setOngoing(true)
@@ -144,10 +144,7 @@ public final class MotionMonitorService extends Service {
         try {
             CameraManager manager = (CameraManager) getSystemService(CAMERA_SERVICE);
             cameraIds.clear();
-            for (String id : manager.getCameraIdList()) {
-                Integer facing = manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING);
-                if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) cameraIds.add(id);
-            }
+            Collections.addAll(cameraIds, manager.getCameraIdList());
             String preferred = AppPrefs.cameraId(this);
             if (!"AUTO".equals(preferred) && cameraIds.remove(preferred)) cameraIds.add(0, preferred);
         } catch (Exception e) {
@@ -155,7 +152,7 @@ public final class MotionMonitorService extends Service {
             return;
         }
         if (cameraIds.isEmpty()) {
-            report("전면 카메라를 찾지 못했습니다.");
+            report("사용 가능한 카메라가 없습니다. 권한과 기기 카메라 상태를 확인하세요.");
             return;
         }
         cameraIndex = 0;
@@ -231,7 +228,7 @@ public final class MotionMonitorService extends Service {
                         session = configured;
                         try {
                             configured.setRepeatingRequest(request.build(), null, worker);
-                            report("감지 중 · 전면 카메라 " + id);
+                            report("감지 중 · 카메라 ID " + id);
                         } catch (Exception e) { report("카메라 영상을 시작하지 못했습니다."); }
                     }
                     @Override public void onConfigureFailed(@NonNull CameraCaptureSession failed) {
@@ -287,7 +284,7 @@ public final class MotionMonitorService extends Service {
                 wakeAndShowFrame();
             }
         }
-        report("움직임 감지 · 전면 카메라 " + activeId);
+        report("움직임 감지 · 카메라 ID " + activeId);
     }
 
     private void checkInactivity() {

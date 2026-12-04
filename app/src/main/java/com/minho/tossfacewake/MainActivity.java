@@ -12,7 +12,6 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
-import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.net.Uri;
 import android.os.Build;
@@ -54,6 +53,7 @@ public final class MainActivity extends AppCompatActivity {
     private static final int CAMERA_REQUEST = 100;
     private static final int ADMIN_REQUEST = 101;
     private static final int PHOTO_REQUEST = 102;
+    private static final int CAMERA_LIST_REQUEST = 103;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Runnable clockTick = new Runnable() {
         @Override public void run() {
@@ -69,6 +69,8 @@ public final class MainActivity extends AppCompatActivity {
     private ImageView photoView;
     private Runnable slideTick;
     private boolean frameMode;
+    private boolean settingsMode;
+    private boolean startAfterAdmin;
     private boolean receiverRegistered;
     private int photoIndex;
     private String lastServiceMessage;
@@ -148,6 +150,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private void showDashboard() {
         frameMode = false;
+        settingsMode = false;
         cancelSlide();
         ui.removeCallbacks(clockTick);
         clearWakeFlags();
@@ -238,20 +241,6 @@ public final class MainActivity extends AppCompatActivity {
         LinearLayout.LayoutParams controlsParams = new LinearLayout.LayoutParams(-1, -2);
         controlsParams.topMargin = dp(8);
         page.addView(controls, controlsParams);
-
-        LinearLayout controls2 = new LinearLayout(this);
-        controls2.setOrientation(LinearLayout.HORIZONTAL);
-        MaterialButton tileCount = button("타일 " + AppPrefs.tileCount(this) + "개", PANEL, MUTED, 48);
-        tileCount.setOnClickListener(v -> chooseTileCount());
-        controls2.addView(tileCount, weight());
-        MaterialButton idle = button("화면 끄기 " + duration(AppPrefs.idleMs(this)), PANEL, MUTED, 48);
-        idle.setOnClickListener(v -> chooseIdleTime());
-        LinearLayout.LayoutParams idleParams = weight();
-        idleParams.leftMargin = dp(8);
-        controls2.addView(idle, idleParams);
-        LinearLayout.LayoutParams controls2Params = new LinearLayout.LayoutParams(-1, -2);
-        controls2Params.topMargin = dp(8);
-        page.addView(controls2, controls2Params);
 
         TextView privacy = text("화면 꺼짐 중 카메라가 감지용으로 계속 동작합니다. 영상은 저장하지 않습니다.", 12, MUTED, false);
         privacy.setPadding(dp(2), dp(15), dp(2), 0);
@@ -470,11 +459,14 @@ public final class MainActivity extends AppCompatActivity {
                 photoIndex = 0;
                 toast(chosen.size() + "장 선택됨");
             }
-            if (frameMode) showFrame(); else showDashboard();
+            if (frameMode) showFrame(); else returnToCurrentPage();
         } else if (requestCode == ADMIN_REQUEST) {
-            if (isAdminActive()) startMonitorService();
-            else toast("화면 자동 끄기를 사용하려면 권한을 허용해야 합니다.");
-            showDashboard();
+            if (isAdminActive()) {
+                if (startAfterAdmin) startMonitorService();
+                else toast("화면 끄기 권한을 설정했습니다.");
+            } else toast("화면 자동 끄기를 사용하려면 권한을 허용해야 합니다.");
+            startAfterAdmin = false;
+            returnToCurrentPage();
         }
     }
 
@@ -545,7 +537,7 @@ public final class MainActivity extends AppCompatActivity {
             .setSingleChoiceItems(labels, selected, (d, which) -> {
                 AppPrefs.get(this).edit().putInt(AppPrefs.KEY_TILE_COUNT, counts[which]).apply();
                 d.dismiss();
-                showDashboard();
+                returnToCurrentPage();
             }).setNegativeButton("닫기", null).show();
     }
 
@@ -558,7 +550,7 @@ public final class MainActivity extends AppCompatActivity {
             .setSingleChoiceItems(labels, selected, (d, which) -> {
                 AppPrefs.get(this).edit().putLong(AppPrefs.KEY_IDLE_MS, values[which]).apply();
                 d.dismiss();
-                showDashboard();
+                returnToCurrentPage();
             }).setNegativeButton("닫기", null).show();
     }
 
@@ -571,16 +563,20 @@ public final class MainActivity extends AppCompatActivity {
             .setSingleChoiceItems(labels, selected, (d, which) -> {
                 AppPrefs.get(this).edit().putLong(AppPrefs.KEY_SLIDE_MS, values[which]).apply();
                 d.dismiss();
-                if (frameMode) scheduleSlide(); else showDashboard();
+                if (frameMode) scheduleSlide(); else returnToCurrentPage();
             }).setNegativeButton("닫기", null).show();
     }
 
     private void chooseCamera() {
-        ArrayList<String> ids = frontCameraIds();
-        if (ids.isEmpty()) { toast("전면 카메라를 찾지 못했습니다."); return; }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_LIST_REQUEST);
+            return;
+        }
+        ArrayList<String> ids = cameraIds();
+        if (ids.isEmpty()) { toast("사용 가능한 카메라가 없습니다. 카메라 권한을 확인하세요."); return; }
         ArrayList<String> options = new ArrayList<>();
-        options.add("자동 (전면 카메라 하나 사용)");
-        for (int i = 0; i < ids.size(); i++) options.add("전면 " + (i + 1) + " · ID " + ids.get(i));
+        options.add("자동 (카메라 목록 순서)");
+        for (String id : ids) options.add("카메라 ID " + id);
         String current = AppPrefs.cameraId(this);
         int selected = 0;
         for (int i = 0; i < ids.size(); i++) if (ids.get(i).equals(current)) selected = i + 1;
@@ -589,44 +585,109 @@ public final class MainActivity extends AppCompatActivity {
                 AppPrefs.get(this).edit().putString(AppPrefs.KEY_CAMERA_ID,
                     which == 0 ? "AUTO" : ids.get(which - 1)).apply();
                 d.dismiss();
-                showDashboard();
+                returnToCurrentPage();
             }).setNegativeButton("닫기", null).show();
     }
 
-    private ArrayList<String> frontCameraIds() {
+    private ArrayList<String> cameraIds() {
         ArrayList<String> ids = new ArrayList<>();
         try {
             CameraManager manager = (CameraManager) getSystemService(CAMERA_SERVICE);
-            for (String id : manager.getCameraIdList()) {
-                Integer facing = manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING);
-                if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) ids.add(id);
-            }
+            Collections.addAll(ids, manager.getCameraIdList());
         } catch (Exception ignored) { }
         return ids;
     }
 
     private void showSettings() {
-        ArrayList<String> items = new ArrayList<>();
-        Collections.addAll(items,
-            "움직임 없을 때 끄기: " + duration(AppPrefs.idleMs(this)),
-            "액자 사진 간격: " + duration(AppPrefs.slideMs(this)),
-            "전면 카메라 선택",
-            "화면 끄기 권한 설정",
-            "사진 관리",
-            "빠른 실행 타일 개수");
-        if (isSideloadBuild()) items.add("잠금화면 자동 표시 권한");
-        items.add("개인정보 처리 안내");
-        new AlertDialog.Builder(this).setTitle("설정")
-            .setItems(items.toArray(new String[0]), (d, which) -> {
-                if (which == 0) chooseIdleTime();
-                else if (which == 1) chooseSlideInterval();
-                else if (which == 2) chooseCamera();
-                else if (which == 3) requestAdmin();
-                else if (which == 4) showPhotoOptions();
-                else if (which == 5) chooseTileCount();
-                else if (isSideloadBuild() && which == 6) requestFullScreenIntentAccess();
-                else startActivity(new Intent(this, PrivacyPolicyActivity.class));
-            }).show();
+        frameMode = false;
+        settingsMode = true;
+        cancelSlide();
+        ui.removeCallbacks(clockTick);
+        clearWakeFlags();
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(BG);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(22), dp(16), dp(22), dp(26));
+        scroll.addView(page);
+        root.addView(scroll);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        MaterialButton back = button("‹", PANEL, WHITE, 46);
+        back.setMinWidth(dp(52));
+        back.setOnClickListener(v -> showDashboard());
+        top.addView(back);
+        TextView title = text("설정", 26, WHITE, true);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1f);
+        titleParams.leftMargin = dp(14);
+        top.addView(title, titleParams);
+        page.addView(top);
+        TextView hint = text("항목을 눌러 원하는 값으로 바꾸세요.", 14, MUTED, false);
+        hint.setPadding(dp(2), dp(8), 0, dp(14));
+        page.addView(hint);
+
+        addSettingRow(page, "움직임이 없을 때 화면 끄기", duration(AppPrefs.idleMs(this)), this::chooseIdleTime);
+        addSettingRow(page, "사진 전환 간격", duration(AppPrefs.slideMs(this)), this::chooseSlideInterval);
+        String camera = AppPrefs.cameraId(this);
+        String cameraValue = "AUTO".equals(camera) ? "자동 · 카메라 목록 순서" : "카메라 ID " + camera;
+        addSettingRow(page, "모션 감지 카메라", cameraValue, this::chooseCamera);
+        addSettingRow(page, "빠른 실행 버튼 개수", AppPrefs.tileCount(this) + "개", this::chooseTileCount);
+        addSettingRow(page, "화면 끄기 권한", isAdminActive() ? "허용됨" : "설정 필요", this::requestAdmin);
+        addSettingRow(page, "전자액자 사진 관리", "사진 선택 또는 전체 삭제", this::showPhotoOptions);
+        if (isSideloadBuild()) {
+            addSettingRow(page, "잠금화면에서 액자 열기", "전체 화면 알림 권한 설정", this::requestFullScreenIntentAccess);
+        }
+        addSettingRow(page, "개인정보 처리 안내", "카메라 영상은 저장하지 않습니다", () ->
+            startActivity(new Intent(this, PrivacyPolicyActivity.class)));
+
+        setContentView(root);
+        configureSystemBars(false);
+    }
+
+    private void addSettingRow(LinearLayout page, String title, String value, Runnable action) {
+        MaterialCardView card = new MaterialCardView(this);
+        card.setRadius(dp(16));
+        card.setCardBackgroundColor(PANEL);
+        card.setStrokeWidth(dp(1));
+        card.setStrokeColor(0xff27374a);
+        card.setClickable(true);
+        card.setFocusable(true);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(13), dp(16), dp(13));
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.addView(text(title, 16, WHITE, true));
+        TextView summary = text(value, 13, MUTED, false);
+        summary.setPadding(0, dp(4), 0, 0);
+        labels.addView(summary);
+        row.addView(labels, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView arrow = text("›", 27, MUTED, false);
+        arrow.setGravity(Gravity.CENTER);
+        row.addView(arrow, new LinearLayout.LayoutParams(dp(24), -2));
+        card.addView(row);
+        card.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(9);
+        page.addView(card, params);
+    }
+
+    private void returnToCurrentPage() {
+        if (settingsMode) showSettings();
+        else showDashboard();
+    }
+
+    @Override public void onBackPressed() {
+        if (frameMode || settingsMode) {
+            showDashboard();
+            return;
+        }
+        super.onBackPressed();
     }
 
     private boolean isSideloadBuild() {
@@ -660,7 +721,7 @@ public final class MainActivity extends AppCompatActivity {
                 if (which == 0) choosePhotos();
                 else {
                     AppPrefs.putList(this, AppPrefs.KEY_PHOTOS, new ArrayList<>());
-                    if (frameMode) showFrame(); else showDashboard();
+                    if (frameMode) showFrame(); else returnToCurrentPage();
                 }
             }).show();
     }
@@ -678,6 +739,12 @@ public final class MainActivity extends AppCompatActivity {
     @Override public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
                                                       @NonNull int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == CAMERA_LIST_REQUEST) {
+            if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+                chooseCamera();
+            else toast("카메라 목록을 보려면 카메라 권한을 허용하세요.");
+            return;
+        }
         if (requestCode == CAMERA_REQUEST) {
             boolean cameraGranted = checkSelfPermission(Manifest.permission.CAMERA)
                 == PackageManager.PERMISSION_GRANTED;
@@ -700,10 +767,16 @@ public final class MainActivity extends AppCompatActivity {
 
     private void requestAdmin() {
         if (isAdminActive()) { toast("화면 끄기 권한이 켜져 있습니다."); return; }
-        requestAdminForStart();
+        startAfterAdmin = false;
+        launchAdminRequest();
     }
 
     private void requestAdminForStart() {
+        startAfterAdmin = true;
+        launchAdminRequest();
+    }
+
+    private void launchAdminRequest() {
         Intent intent = new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN);
         intent.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN,
             new ComponentName(this, ScreenAdminReceiver.class));
@@ -752,7 +825,7 @@ public final class MainActivity extends AppCompatActivity {
             statusView.setText(lastServiceMessage);
         else if (AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false))
             statusView.setText("감지 중 · " + duration(AppPrefs.idleMs(this)) + " 동안 정지하면 화면 끄기");
-        else statusView.setText("대기 중 · 전면 카메라 움직임 감지");
+        else statusView.setText("대기 중 · 카메라 움직임 감지");
     }
 
     private MaterialButton button(String label, int background, int foreground, int height) {
