@@ -167,7 +167,7 @@ public final class MainActivity extends AppCompatActivity {
 
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        TextView brand = text("TOSS FRONT", 14, ACCENT, true);
+        TextView brand = text("Toss Smart Panel", 14, ACCENT, true);
         brand.setLetterSpacing(.13f);
         top.addView(brand, new LinearLayout.LayoutParams(0, dp(42), 1f));
         clockView = text("", 17, WHITE, true);

@@ -17,7 +17,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="토스 스마트 패널"
+        android:label="Toss Smart Panel"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
         <activity
@@ -39,7 +39,7 @@
             android:foregroundServiceType="camera" />
         <receiver
             android:name=".ScreenAdminReceiver"
-            android:label="토스 스마트 패널"
+            android:label="Toss Smart Panel"
             android:permission="android.permission.BIND_DEVICE_ADMIN"
             android:exported="true">
             <meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin" />

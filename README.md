@@ -1,4 +1,4 @@
-# Toss Front Smart Panel
+# Toss Smart Panel
 
 토스 프론트 PLF01WH 같은 Android 기반 스마트 디스플레이를 전자액자와 큰 버튼 런처로 쓰기 위한 앱입니다.
 

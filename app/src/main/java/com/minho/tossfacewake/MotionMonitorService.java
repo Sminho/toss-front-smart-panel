@@ -108,7 +108,7 @@ public final class MotionMonitorService extends Service {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("토스 스마트 패널")
+            .setContentTitle("Toss Smart Panel")
             .setContentText("카메라로 움직임 감지 중")
             .setContentIntent(pending)
             .addAction(android.R.drawable.ic_media_pause, "감지 중지", stopPending)
