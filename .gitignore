@@ -1,0 +1,14 @@
+.gradle/
+.gradle-user/
+.android-sdk/
+.build-tools/
+.idea/
+build/
+app/build/
+local.properties
+keystore.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+build.log

@@ -1,0 +1,81 @@
+import java.util.Properties
+
+plugins { id 'com.android.application' }
+
+def signingPropertiesFile = rootProject.file('keystore.properties')
+def signingProperties = new Properties()
+if (signingPropertiesFile.exists()) {
+    signingPropertiesFile.withInputStream { signingProperties.load(it) }
+}
+
+android {
+    namespace 'com.minho.tossfacewake'
+    compileSdk 36
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    flavorDimensions += 'distribution'
+    productFlavors {
+        play { dimension 'distribution' }
+        sideload { dimension 'distribution' }
+    }
+
+    defaultConfig {
+        applicationId 'com.minho.tossfacewake'
+        minSdk 26
+        targetSdk 36
+        versionCode 3
+        versionName '3.0'
+    }
+
+    if (signingPropertiesFile.exists()) {
+        signingConfigs {
+            release {
+                storeFile rootProject.file(signingProperties.getProperty('storeFile'))
+                storePassword signingProperties.getProperty('storePassword')
+                keyAlias signingProperties.getProperty('keyAlias')
+                keyPassword signingProperties.getProperty('keyPassword')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            if (signingPropertiesFile.exists()) {
+                signingConfig signingConfigs.release
+            }
+            minifyEnabled false
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'com.google.android.material:material:1.9.0'
+}
+
+tasks.register('verifyPlayUploadSigning') {
+    doLast {
+        if (!signingPropertiesFile.exists()) {
+            throw new GradleException('Missing keystore.properties. Copy keystore.properties.example and configure your own upload key before creating a Play release bundle.')
+        }
+        def requiredFields = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword']
+        def missingFields = requiredFields.findAll {
+            def value = signingProperties.getProperty(it)
+            value == null || value.trim().isEmpty() || value == 'CHANGE_ME'
+        }
+        if (!missingFields.isEmpty()) {
+            throw new GradleException('Complete these upload-key fields in keystore.properties: ' + missingFields.join(', '))
+        }
+        def uploadKey = rootProject.file(signingProperties.getProperty('storeFile'))
+        if (!uploadKey.isFile()) {
+            throw new GradleException('Upload keystore was not found at: ' + uploadKey.absolutePath)
+        }
+    }
+}
+
+tasks.matching { it.name == 'bundlePlayRelease' }.configureEach {
+    dependsOn(tasks.named('verifyPlayUploadSigning'))
+}

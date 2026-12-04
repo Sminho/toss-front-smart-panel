@@ -1,0 +1,52 @@
+# Toss Front Smart Panel
+
+토스 프론트 PLF01WH 같은 Android 기반 스마트 디스플레이를 전자액자와 큰 버튼 런처로 쓰기 위한 앱입니다.
+
+## 기능
+
+- 전면 카메라 영상에서 프레임 간 밝기 변화를 계산해 움직임 감지
+- 사용자가 선택한 사진을 지정한 간격으로 표시하는 전자액자
+- 움직임이 없을 때 20초, 1분, 5분 뒤 화면 잠금
+- 사용자가 선택한 앱을 2·4·6·8개의 큰 실행 타일로 배치
+- 전면 카메라 선택, 지속 알림의 감지 중지 버튼, 앱 안 개인정보 안내
+
+카메라는 모션 감지를 시작한 동안에만 동작합니다. 영상 프레임은 기기 메모리에서 분석하며 저장하거나 네트워크로 보내지 않습니다. 사진 위치와 선택한 앱 정보는 기기 안의 앱 설정에 보관합니다.
+
+## 빌드 환경
+
+- JDK 17
+- Android SDK Platform 36
+- Gradle Wrapper 8.11.1
+- Android Gradle Plugin 8.9.1
+
+이 프로젝트는 `minSdk 26`, `targetSdk 36`을 사용합니다. Android 16 SDK로 빌드할 수 있지만 실제 기기의 카메라·절전 동작은 대상 기기에서 별도로 확인해야 합니다.
+
+## 빌드 변형
+
+### 개인 설치용
+
+```powershell
+.\gradlew.bat assembleSideloadDebug
+```
+
+Android 14 이상에서는 `설정 > 잠금화면 자동 표시 권한`에서 전체 화면 알림을 허용해야 잠금화면에서 액자를 자동으로 띄울 수 있습니다. 기기와 OS 설정에 따라 자동 시작 동작이 제한될 수 있습니다.
+
+### Google Play 제출용
+
+Play 정책에 맞춰 전체 화면 알림 권한을 선언하지 않습니다. 화면이 꺼진 상태에서 움직임이 감지되면 알림을 표시하고, 사용자가 눌러 액자를 엽니다.
+
+1. `keystore.properties.example`을 `keystore.properties`로 복사합니다.
+2. 본인의 업로드 키 파일과 비밀번호 정보를 입력하고 키를 별도로 안전하게 백업합니다.
+3. `Build-PlayAab.ps1`을 실행합니다.
+
+```powershell
+.\Build-PlayAab.ps1
+```
+
+서명된 번들은 `app/build/outputs/bundle/playRelease/app-play-release.aab`에 생성됩니다. 업로드 키와 비밀번호 파일은 저장소에 올리지 마세요.
+
+## 공개 출시 전
+
+Play Console에 개인정보처리방침 주소와 Data safety 정보를 등록하고, 카메라형 foreground service 사용을 설명해야 합니다. 개인정보 안내 문서는 [`app/src/main/assets/privacy-policy-ko.html`](app/src/main/assets/privacy-policy-ko.html)입니다. 이를 공개 HTTPS 주소에 게시하고 앱의 실제 동작과 일치하는지 확인하세요. 계정 유형에 따라 비공개 테스트 참여 요건도 적용될 수 있습니다.
+
+자세한 준비 항목은 [`PLAY_RELEASE_CHECKLIST_KO.md`](PLAY_RELEASE_CHECKLIST_KO.md)를 참고하세요.
