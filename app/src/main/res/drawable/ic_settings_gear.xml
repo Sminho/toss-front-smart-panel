@@ -1,0 +1,73 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 중심 원판 -->
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M27,54 a27,27 0 1,0 54,0 a27,27 0 1,0 -54,0 M43.5,54 a10.5,10.5 0 1,0 21,0 a10.5,10.5 0 1,0 -21,0" />
+
+    <!-- 톱니 8개 -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M49,14 L59,14 L59,38 L49,38 Z" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="45">
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M49,14 L59,14 L59,38 L49,38 Z" />
+    </group>
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="90">
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M49,14 L59,14 L59,38 L49,38 Z" />
+    </group>
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="135">
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M49,14 L59,14 L59,38 L49,38 Z" />
+    </group>
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="180">
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M49,14 L59,14 L59,38 L49,38 Z" />
+    </group>
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="225">
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M49,14 L59,14 L59,38 L49,38 Z" />
+    </group>
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="270">
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M49,14 L59,14 L59,38 L49,38 Z" />
+    </group>
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="315">
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M49,14 L59,14 L59,38 L49,38 Z" />
+    </group>
+</vector>

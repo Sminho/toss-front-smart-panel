@@ -1,0 +1,10 @@
+<resources>
+    <color name="app_bg">#0B121E</color>
+    <color name="app_panel">#142033</color>
+    <color name="app_accent">#51DEB7</color>
+    <color name="app_accent_dark">#3EC49F</color>
+    <color name="app_text">#F4F8FC</color>
+    <color name="app_muted">#A1B2C5</color>
+    <color name="app_border">#27374A</color>
+    <color name="launcher_background">#2359C7</color>
+</resources>

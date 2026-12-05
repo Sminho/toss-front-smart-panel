@@ -1,0 +1,40 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Stand legs -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M47,69 L52,69 L52,75 L47,75 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M56,69 L61,69 L61,75 L56,75 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M44,75 L64,75 L64,77.5 L44,77.5 Z" />
+
+    <!-- Frame bezel -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M31,43 A9,9 0 0 1 40,34 L68,34 A9,9 0 0 1 77,43 L77,60 A9,9 0 0 1 68,69 L40,69 A9,9 0 0 1 31,60 Z" />
+
+    <!-- Photo: sky -->
+    <path
+        android:fillColor="#DDF7FF"
+        android:pathData="M35,42 A4,4 0 0 1 39,38 L69,38 A4,4 0 0 1 73,42 L73,61 A4,4 0 0 1 69,65 L39,65 A4,4 0 0 1 35,61 Z" />
+
+    <!-- Photo: sun -->
+    <path
+        android:fillColor="#FFD66B"
+        android:pathData="M62,41 a5,5 0 1 0 0,10 a5,5 0 1 0 0,-10" />
+
+    <!-- Photo: mountains -->
+    <path
+        android:fillColor="#8FFFE0"
+        android:pathData="M36,64 L49,52 L60,64 Z" />
+    <path
+        android:fillColor="#51DEB7"
+        android:pathData="M52,64 L63,56 L72,64 Z" />
+</vector>

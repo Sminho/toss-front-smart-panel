@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
 
@@ -17,6 +18,7 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="Toss Smart Panel"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
@@ -37,13 +39,5 @@
             android:name=".MotionMonitorService"
             android:exported="false"
             android:foregroundServiceType="camera" />
-        <receiver
-            android:name=".ScreenAdminReceiver"
-            android:label="Toss Smart Panel"
-            android:permission="android.permission.BIND_DEVICE_ADMIN"
-            android:exported="true">
-            <meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin" />
-            <intent-filter><action android:name="android.app.action.DEVICE_ADMIN_ENABLED" /></intent-filter>
-        </receiver>
     </application>
 </manifest>

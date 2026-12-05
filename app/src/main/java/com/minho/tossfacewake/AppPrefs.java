@@ -10,13 +10,13 @@ import java.util.ArrayList;
 
 final class AppPrefs {
     private static final String FILE = "toss_panel";
-    static final String KEY_IDLE_MS = "idle_ms";
     static final String KEY_SLIDE_MS = "slide_ms";
+    static final String KEY_PHOTO_SCALE = "photo_scale";
     static final String KEY_CAMERA_ID = "camera_id";
-    static final String KEY_TILE_COUNT = "tile_count";
     static final String KEY_MONITOR = "monitor";
     static final String KEY_PHOTOS = "photos";
     static final String KEY_APPS = "apps";
+    static final String KEY_THEME_MODE = "theme_mode";
 
     private AppPrefs() { }
 
@@ -24,20 +24,20 @@ final class AppPrefs {
         return context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
     }
 
-    static long idleMs(Context context) {
-        return get(context).getLong(KEY_IDLE_MS, 60_000L);
-    }
-
     static long slideMs(Context context) {
         return get(context).getLong(KEY_SLIDE_MS, 60_000L);
+    }
+
+    static String photoScale(Context context) {
+        return get(context).getString(KEY_PHOTO_SCALE, "fit");
     }
 
     static String cameraId(Context context) {
         return get(context).getString(KEY_CAMERA_ID, "AUTO");
     }
 
-    static int tileCount(Context context) {
-        return get(context).getInt(KEY_TILE_COUNT, 4);
+    static String themeMode(Context context) {
+        return get(context).getString(KEY_THEME_MODE, "system");
     }
 
     static ArrayList<String> getList(Context context, String key) {
