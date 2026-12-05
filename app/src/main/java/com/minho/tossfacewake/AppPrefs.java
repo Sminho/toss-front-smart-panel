@@ -14,6 +14,7 @@ final class AppPrefs {
     static final String KEY_PHOTO_SCALE = "photo_scale";
     static final String KEY_CAMERA_ID = "camera_id";
     static final String KEY_MONITOR = "monitor";
+    static final String KEY_MODE = "monitor_mode";
     static final String KEY_PHOTOS = "photos";
     static final String KEY_APPS = "apps";
     static final String KEY_THEME_MODE = "theme_mode";
@@ -38,6 +39,14 @@ final class AppPrefs {
 
     static String themeMode(Context context) {
         return get(context).getString(KEY_THEME_MODE, "system");
+    }
+
+    static String monitorMode(Context context) {
+        return get(context).getString(KEY_MODE, "motion");
+    }
+
+    static boolean alwaysOn(Context context) {
+        return "always".equals(monitorMode(context));
     }
 
     static ArrayList<String> getList(Context context, String key) {

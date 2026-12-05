@@ -248,8 +248,10 @@ public final class MainActivity extends AppCompatActivity {
 
     private void addPinnedMonitorButton(LinearLayout parent) {
         boolean monitoring = AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false);
+        boolean always = AppPrefs.alwaysOn(this);
         MaterialButton monitor = button(
-            monitoring ? "모션 감지 중지" : "모션 감지 시작", accentColor(), bgColor(), 62);
+            monitoring ? (always ? "항상 켜짐 중지" : "모션 감지 중지")
+                : (always ? "항상 켜짐 시작" : "모션 감지 시작"), accentColor(), bgColor(), 62);
         monitor.setTextSize(19);
         monitor.setOnClickListener(v -> {
             if (AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false)) stopMonitor();
@@ -326,6 +328,8 @@ public final class MainActivity extends AppCompatActivity {
         page.addView(stop, stopParams);
         stop.setOnClickListener(v -> showDashboard());
 
+        if (AppPrefs.alwaysOn(this))
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(page);
         configureSystemBars(true);
     }
@@ -446,6 +450,8 @@ public final class MainActivity extends AppCompatActivity {
                 | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
                 | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
         }
+        if (AppPrefs.alwaysOn(this))
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -756,6 +762,28 @@ public final class MainActivity extends AppCompatActivity {
             }).setNegativeButton("닫기", null).show();
     }
 
+    private String monitorModeLabel() {
+        return AppPrefs.alwaysOn(this) ? "항상 켜짐 (카메라 사용 안 함)" : "모션 감지 (화면 꺼짐 시 감지)";
+    }
+
+    private void chooseMonitorMode() {
+        String[] labels = {"모션 감지 (화면 꺼짐 시 감지)", "항상 켜짐 (카메라 사용 안 함)"};
+        String[] values = {"motion", "always"};
+        int selected = AppPrefs.alwaysOn(this) ? 1 : 0;
+        new AlertDialog.Builder(this).setTitle("동작 모드")
+            .setSingleChoiceItems(labels, selected, (d, which) -> {
+                AppPrefs.get(this).edit().putString(AppPrefs.KEY_MODE, values[which]).apply();
+                d.dismiss();
+                if (AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false)) {
+                    try {
+                        startService(new Intent(this, MotionMonitorService.class)
+                            .setAction(MotionMonitorService.ACTION_START));
+                    } catch (Exception ignored) { }
+                }
+                returnToCurrentPage();
+            }).setNegativeButton("닫기", null).show();
+    }
+
     private String photoScaleLabel() {
         return "crop".equals(AppPrefs.photoScale(this)) ? "화면 채우기 (가장자리 자름)" : "비율 유지 (전체 표시)";
     }
@@ -839,6 +867,7 @@ public final class MainActivity extends AppCompatActivity {
         hint.setPadding(dp(2), dp(8), 0, dp(14));
         page.addView(hint);
 
+        addSettingRow(page, "동작 모드", monitorModeLabel(), this::chooseMonitorMode);
         addSettingRow(page, "사진 전환 간격", duration(AppPrefs.slideMs(this)), this::chooseSlideInterval);
         addSettingRow(page, "사진 표시 방식", photoScaleLabel(), this::choosePhotoScale);
         addSettingRow(page, "화면 테마", themeModeLabel(), this::chooseThemeMode);
@@ -988,14 +1017,14 @@ public final class MainActivity extends AppCompatActivity {
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
             else startService(intent);
             started = true;
-            toast("모션 감지를 시작했습니다.");
+            toast(AppPrefs.alwaysOn(this) ? "항상 켜짐을 시작했습니다." : "모션 감지를 시작했습니다.");
         } catch (Exception e) {
             AppPrefs.get(this).edit().putBoolean(AppPrefs.KEY_MONITOR, false).apply();
             toast("카메라 서비스를 시작하지 못했습니다. 권한을 확인하세요.");
         }
         if (started) {
             showFrame();
-            maybePromptFullScreenIntent();
+            if (!AppPrefs.alwaysOn(this)) maybePromptFullScreenIntent();
         } else showDashboard();
     }
 
@@ -1014,16 +1043,22 @@ public final class MainActivity extends AppCompatActivity {
     private void stopMonitor() {
         AppPrefs.get(this).edit().putBoolean(AppPrefs.KEY_MONITOR, false).apply();
         stopService(new Intent(this, MotionMonitorService.class));
-        toast("모션 감지를 중지했습니다.");
+        toast(AppPrefs.alwaysOn(this) ? "항상 켜짐을 중지했습니다." : "모션 감지를 중지했습니다.");
         showDashboard();
     }
 
     private void refreshStatus() {
         if (statusView == null) return;
-        if (AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false) && lastServiceMessage != null)
+        boolean monitoring = AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false);
+        boolean always = AppPrefs.alwaysOn(this);
+        if (monitoring && always)
+            statusView.setText("항상 켜짐 표시 중 · 카메라를 사용하지 않습니다");
+        else if (monitoring && lastServiceMessage != null)
             statusView.setText(lastServiceMessage);
-        else if (AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false))
+        else if (monitoring)
             statusView.setText("전자액자 표시 중 · 화면이 꺼지면 움직임을 감지해 다시 켭니다");
+        else if (always)
+            statusView.setText("대기 중 · 항상 켜짐으로 시작할 수 있습니다");
         else statusView.setText("대기 중 · 시작하면 화면이 꺼질 때 움직임을 감지해 다시 켭니다");
     }
 

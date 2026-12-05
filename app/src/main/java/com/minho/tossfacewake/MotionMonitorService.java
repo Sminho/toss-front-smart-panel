@@ -89,10 +89,23 @@ public final class MotionMonitorService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? ACTION_START : intent.getAction();
-        if ("com.minho.tossfacewake.STOP".equals(action)) stopSelf();
+        if ("com.minho.tossfacewake.STOP".equals(action)) {
+            stopSelf();
+        } else {
+            // Mode may have changed while running: re-evaluate camera use.
+            Handler w = worker;
+            if (w != null) w.post(() -> {
+                if (isAlwaysMode()) stopCamera();
+                else if (!screenOn) startCamera();
+            });
+        }
         // Camera foreground services must be started while the app is visible. Do not
         // let Android restart this service later in the background without user action.
         return START_NOT_STICKY;
+    }
+
+    private boolean isAlwaysMode() {
+        return AppPrefs.alwaysOn(this);
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -107,10 +120,12 @@ public final class MotionMonitorService extends Service {
         receiverRegistered = true;
     }
 
-    // Runs on the worker thread. Camera is used only while the screen is off.
+    // Runs on the worker thread. Camera is used only while the screen is off
+    // (and never in always-on mode).
     private void setScreenState(boolean nowOn) {
         if (stopping) return;
         screenOn = nowOn;
+        if (isAlwaysMode()) return;
         if (nowOn) {
             stopCamera();
         } else {
@@ -129,7 +144,7 @@ public final class MotionMonitorService extends Service {
         Notification notification = new NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setContentTitle("Toss Smart Panel")
-            .setContentText("화면이 꺼지면 움직임을 감지합니다")
+            .setContentText(isAlwaysMode() ? "항상 켜짐 · 전자액자 표시 중" : "화면이 꺼지면 움직임을 감지합니다")
             .setContentIntent(pending)
             .addAction(android.R.drawable.ic_media_pause, "감지 중지", stopPending)
             .setOngoing(true)
@@ -158,6 +173,10 @@ public final class MotionMonitorService extends Service {
 
     private void startCamera() {
         if (stopping || camera != null) return;
+        if (isAlwaysMode()) {
+            report("항상 켜짐 모드 · 카메라 사용 안 함");
+            return;
+        }
         if (!cpuLock.isHeld()) { try { cpuLock.acquire(); } catch (Exception ignored) { } }
         // Fresh session: drop stale reference/warmup state from the previous session,
         // otherwise the first frames are compared against an old reference frame.
@@ -168,7 +187,7 @@ public final class MotionMonitorService extends Service {
     private void stopCamera() {
         if (cpuLock.isHeld()) { try { cpuLock.release(); } catch (Exception ignored) { } }
         closeCamera();
-        report("화면이 켜져 카메라 대기");
+        report(isAlwaysMode() ? "항상 켜짐 모드 · 카메라 사용 안 함" : "화면이 켜져 카메라 대기");
     }
 
     private void closeCamera() {
