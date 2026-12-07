@@ -137,10 +137,10 @@ public final class MainActivity extends AppCompatActivity {
         IntentFilter demoFilter = new IntentFilter("com.minho.tossfacewake.CARD_DETECTED");
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(demoCardReceiver, demoFilter, Context.RECEIVER_EXPORTED);
         else registerReceiver(demoCardReceiver, demoFilter);
+        boolean monitoring = syncMonitorState();
         if (ACTION_FRAME_WAKE.equals(getIntent().getAction())) showFrame();
-        else if (state != null && state.getBoolean("settings_mode")
-                && !AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false)) showSettings();
-        else if (AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false)) showFrame();
+        else if (state != null && state.getBoolean("settings_mode") && !monitoring) showSettings();
+        else if (monitoring) showFrame();
         else {
             showDashboard();
             ui.postDelayed(this::guideScreenLockSetting, 350L);
@@ -171,8 +171,9 @@ public final class MainActivity extends AppCompatActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         cancelWakeNotification();
+        boolean monitoring = syncMonitorState();
         if (ACTION_FRAME_WAKE.equals(intent.getAction())) showFrame();
-        else if (AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false)) showFrame();
+        else if (monitoring) showFrame();
         else showDashboard();
     }
 
@@ -185,7 +186,8 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (!AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false) && !demoMode && (frameMode || shortcutMode)) {
+        boolean monitoring = syncMonitorState();
+        if (!monitoring && !demoMode && (frameMode || shortcutMode)) {
             showDashboard();
         } else if (frameMode) scheduleSlide();
         else if (!shortcutMode) refreshStatus();
@@ -331,14 +333,14 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void addPinnedMonitorButton(LinearLayout parent) {
-        boolean monitoring = AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false);
+        boolean monitoring = isMonitorServiceRunning();
         boolean always = AppPrefs.alwaysOn(this);
         MaterialButton monitor = button(
             monitoring ? (always ? "항상 켜짐 중지" : "모션 감지 중지")
                 : (always ? "항상 켜짐 시작" : "모션 감지 시작"), accentColor(), bgColor(), 62);
         monitor.setTextSize(19);
         monitor.setOnClickListener(v -> {
-            if (AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false)) stopMonitor();
+            if (isMonitorServiceRunning()) stopMonitor();
             else askCameraAndStart();
         });
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
@@ -867,7 +869,7 @@ public final class MainActivity extends AppCompatActivity {
             .setSingleChoiceItems(labels, selected, (d, which) -> {
                 AppPrefs.get(this).edit().putString(AppPrefs.KEY_MODE, values[which]).apply();
                 d.dismiss();
-                if (AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false)) {
+                if (isMonitorServiceRunning()) {
                     try {
                         startService(new Intent(this, MotionMonitorService.class)
                             .setAction(MotionMonitorService.ACTION_START));
@@ -1011,7 +1013,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private void returnToCurrentPage() {
         if (settingsMode) showSettings();
-        else if (AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false)) showFrame();
+        else if (syncMonitorState()) showFrame();
         else showDashboard();
     }
 
@@ -1020,13 +1022,14 @@ public final class MainActivity extends AppCompatActivity {
             leaveDemo();
             return;
         }
+        boolean monitoring = syncMonitorState();
         if (frameMode) {
-            if (AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false)) moveTaskToBack(true);
+            if (monitoring) moveTaskToBack(true);
             else showDashboard();
             return;
         }
         if (shortcutMode) {
-            if (AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false)) showFrame();
+            if (monitoring) showFrame();
             else showDashboard();
             return;
         }
@@ -1137,6 +1140,33 @@ public final class MainActivity extends AppCompatActivity {
             .show();
     }
 
+    private boolean isMonitorServiceRunning() {
+        try {
+            android.app.ActivityManager manager = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            if (manager == null) return false;
+            for (android.app.ActivityManager.RunningServiceInfo info : manager.getRunningServices(Integer.MAX_VALUE)) {
+                if (info.service != null && MotionMonitorService.class.getName().equals(info.service.getClassName())) return true;
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    // KEY_MONITOR only records that monitoring was requested. After a reboot
+    // or process death the service is gone but the flag survives, which made
+    // the UI claim monitoring was running. Reconcile the flag with reality
+    // so entry screen and start/stop button always reflect the actual service.
+    // (Camera FGS cannot be auto-started after boot on modern Android, so a
+    // manual restart by tapping the start button is the expected flow.)
+    private boolean syncMonitorState() {
+        boolean requested = AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false);
+        boolean running = requested && isMonitorServiceRunning();
+        if (requested && !running) {
+            AppPrefs.get(this).edit().putBoolean(AppPrefs.KEY_MONITOR, false).apply();
+            lastServiceMessage = "모션 감지가 중지돼 있습니다. 다시 시작하려면 시작 버튼을 누르세요.";
+        }
+        return running;
+    }
+
     private void stopMonitor() {
         AppPrefs.get(this).edit().putBoolean(AppPrefs.KEY_MONITOR, false).apply();
         stopService(new Intent(this, MotionMonitorService.class));
@@ -1146,7 +1176,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private void refreshStatus() {
         if (statusView == null) return;
-        boolean monitoring = AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false);
+        boolean monitoring = isMonitorServiceRunning();
         boolean always = AppPrefs.alwaysOn(this);
         if (monitoring && always)
             statusView.setText("항상 켜짐 표시 중 · 카메라를 사용하지 않습니다");
@@ -1154,6 +1184,8 @@ public final class MainActivity extends AppCompatActivity {
             statusView.setText(lastServiceMessage);
         else if (monitoring)
             statusView.setText("전자액자 표시 중 · 화면이 꺼지면 움직임을 감지해 다시 켭니다");
+        else if (lastServiceMessage != null)
+            statusView.setText(lastServiceMessage);
         else if (always)
             statusView.setText("대기 중 · 항상 켜짐으로 시작할 수 있습니다");
         else statusView.setText("대기 중 · 시작하면 화면이 꺼질 때 움직임을 감지해 다시 켭니다");
