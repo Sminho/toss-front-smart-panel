@@ -18,6 +18,8 @@ final class AppPrefs {
     static final String KEY_PHOTOS = "photos";
     static final String KEY_APPS = "apps";
     static final String KEY_THEME_MODE = "theme_mode";
+    static final String KEY_DEMO_ITEMS = "demo_items";
+    static final String KEY_DEMO_HISTORY = "demo_history";
 
     private AppPrefs() { }
 

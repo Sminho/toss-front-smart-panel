@@ -16,21 +16,29 @@ import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.hardware.camera2.CameraManager;
 import android.net.Uri;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.text.InputType;
+import android.util.Log;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -43,7 +51,10 @@ import androidx.palette.graphics.Palette;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
 
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -56,6 +67,7 @@ public final class MainActivity extends AppCompatActivity {
     private static final int PHOTO_REQUEST = 102;
     private static final int CAMERA_LIST_REQUEST = 103;
     private static final int FOLDER_REQUEST = 104;
+    private static final int DEMO_IMAGE_REQUEST = 105;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private FrameLayout root;
     private TextView statusView;
@@ -67,6 +79,44 @@ public final class MainActivity extends AppCompatActivity {
     private boolean receiverRegistered;
     private int photoIndex;
     private String lastServiceMessage;
+    private boolean demoMode;
+    private boolean demoPaymentWaiting;
+    private int demoTotal;
+    private final ArrayList<DemoItem> demoItems = new ArrayList<>();
+    private final java.util.LinkedHashMap<String, Integer> demoCart = new java.util.LinkedHashMap<>();
+    private TextView demoTotalView;
+    private TextView demoWaitHintView;
+    private Runnable demoPollTask;
+    private long lastCardEventSeen;
+    private long lastCardEventMsSeen;
+    private MaterialButton demoPayButton;
+    private Runnable demoProcessingTask;
+    private String pendingItemName = "";
+    private int pendingItemPrice;
+    private String pendingItemImage = "";
+    private int swipeKeyCount;
+    private long lastSwipeKeyAt;
+    private String demoSelectedMethod = "카드";
+    private volatile boolean demoSerialRunning;
+    private final ArrayList<Thread> demoSerialThreads = new ArrayList<>();
+    private final ArrayList<InputStream> demoSerialStreams = new ArrayList<>();
+    private final BroadcastReceiver demoCardReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            onCardDetectedSignal();
+        }
+    };
+
+    private static final class DemoItem {
+        final String name;
+        final int price;
+        final String image;
+
+        DemoItem(String name, int price, String image) {
+            this.name = name;
+            this.price = price;
+            this.image = image;
+        }
+    }
 
     private final BroadcastReceiver statusReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -84,6 +134,9 @@ public final class MainActivity extends AppCompatActivity {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(statusReceiver, filter);
         receiverRegistered = true;
+        IntentFilter demoFilter = new IntentFilter("com.minho.tossfacewake.CARD_DETECTED");
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(demoCardReceiver, demoFilter, Context.RECEIVER_EXPORTED);
+        else registerReceiver(demoCardReceiver, demoFilter);
         if (ACTION_FRAME_WAKE.equals(getIntent().getAction())) showFrame();
         else if (state != null && state.getBoolean("settings_mode")
                 && !AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false)) showSettings();
@@ -132,7 +185,7 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (!AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false) && (frameMode || shortcutMode)) {
+        if (!AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false) && !demoMode && (frameMode || shortcutMode)) {
             showDashboard();
         } else if (frameMode) scheduleSlide();
         else if (!shortcutMode) refreshStatus();
@@ -145,9 +198,11 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override protected void onDestroy() {
         cancelSlide();
+        cancelDemoProcessing();
         if (receiverRegistered) {
             try { unregisterReceiver(statusReceiver); } catch (Exception ignored) { }
         }
+        try { unregisterReceiver(demoCardReceiver); } catch (Exception ignored) { }
         super.onDestroy();
     }
 
@@ -159,10 +214,30 @@ public final class MainActivity extends AppCompatActivity {
         return super.dispatchTouchEvent(event);
     }
 
+    // A reader wedge (if present) sends a fast burst of key events on swipe.
+    // Only the timing/count is used to detect the swipe; contents are discarded.
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (demoPaymentWaiting && event.getAction() == KeyEvent.ACTION_DOWN
+            && event.getKeyCode() != KeyEvent.KEYCODE_BACK) {
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastSwipeKeyAt > 800L) swipeKeyCount = 0;
+            lastSwipeKeyAt = now;
+            if (++swipeKeyCount >= 8) {
+                swipeKeyCount = 0;
+                startDemoProcessing(demoSelectedMethod);
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     private void showDashboard() {
         frameMode = false;
         shortcutMode = false;
         settingsMode = false;
+        demoMode = false;
+        demoPaymentWaiting = false;
+        cancelDemoProcessing();
         cancelSlide();
         clearWakeFlags();
 
@@ -238,6 +313,15 @@ public final class MainActivity extends AppCompatActivity {
         LinearLayout.LayoutParams frameBtnParams = new LinearLayout.LayoutParams(-1, -2);
         frameBtnParams.topMargin = dp(8);
         page.addView(frame, frameBtnParams);
+
+        LinearLayout extraHeader = new LinearLayout(this);
+        extraHeader.setPadding(0, dp(24), 0, dp(7));
+        extraHeader.addView(text("부가기능", 21, primaryTextColor(), true), new LinearLayout.LayoutParams(0, -2, 1f));
+        page.addView(extraHeader);
+
+        MaterialButton demo = button("키오스크 결제 데모", tonalColor(), primaryTextColor(), 54);
+        demo.setOnClickListener(v -> showDemoShop());
+        page.addView(demo);
 
         addPinnedMonitorButton(main);
 
@@ -441,6 +525,9 @@ public final class MainActivity extends AppCompatActivity {
     private void showFrame() {
         frameMode = true;
         shortcutMode = false;
+        demoMode = false;
+        demoPaymentWaiting = false;
+        cancelDemoProcessing();
         cancelSlide();
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true);
@@ -663,6 +750,12 @@ public final class MainActivity extends AppCompatActivity {
                 toast("폴더를 읽지 못했습니다.");
             }
             if (frameMode) showFrame(); else returnToCurrentPage();
+        } else if (requestCode == DEMO_IMAGE_REQUEST && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            keepUri(uri, data);
+            pendingItemImage = uri.toString();
+            showDemoAddDialog();
         }
     }
 
@@ -923,6 +1016,10 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     @Override public void onBackPressed() {
+        if (demoMode) {
+            leaveDemo();
+            return;
+        }
         if (frameMode) {
             if (AppPrefs.get(this).getBoolean(AppPrefs.KEY_MONITOR, false)) moveTaskToBack(true);
             else showDashboard();
@@ -1060,6 +1157,1004 @@ public final class MainActivity extends AppCompatActivity {
         else if (always)
             statusView.setText("대기 중 · 항상 켜짐으로 시작할 수 있습니다");
         else statusView.setText("대기 중 · 시작하면 화면이 꺼질 때 움직임을 감지해 다시 켭니다");
+    }
+
+    private void enterDemo() {
+        demoMode = true;
+        frameMode = false;
+        shortcutMode = false;
+        settingsMode = false;
+        demoPaymentWaiting = false;
+        cancelSlide();
+        cancelDemoProcessing();
+        stopDemoSerialWatchers();
+        clearWakeFlags();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private void leaveDemo() {
+        cancelDemoProcessing();
+        stopDemoSerialWatchers();
+        stopDemoCardPolling();
+        demoMode = false;
+        demoPaymentWaiting = false;
+        swipeKeyCount = 0;
+        showDashboard();
+    }
+
+    private String money(int value) {
+        return String.format(Locale.ROOT, "%,d원", value);
+    }
+
+    private int parseDemoPrice(String text) {
+        try { return Integer.parseInt(text.trim()); } catch (Exception e) { return 0; }
+    }
+
+    private void loadDemoItems() {
+        demoItems.clear();
+        String raw = AppPrefs.get(this).getString(AppPrefs.KEY_DEMO_ITEMS, null);
+        if (raw == null) {
+            demoItems.add(new DemoItem("아이스 아메리카노", 4500, ""));
+            demoItems.add(new DemoItem("카페라떼", 5000, ""));
+            demoItems.add(new DemoItem("치즈케이크", 6500, ""));
+            demoItems.add(new DemoItem("쿠키", 3000, ""));
+            saveDemoItems();
+            return;
+        }
+        for (String row : AppPrefs.getList(this, AppPrefs.KEY_DEMO_ITEMS)) {
+            String[] p = row.split("\t", -1);
+            if (p.length >= 2) demoItems.add(new DemoItem(p[0], parseDemoPrice(p[1]), p.length > 2 ? p[2] : ""));
+        }
+    }
+
+    private void saveDemoItems() {
+        // Catalog changed: any in-progress order no longer matches, start over.
+        clearDemoCart();
+        ArrayList<String> rows = new ArrayList<>();
+        for (DemoItem item : demoItems) {
+            String safeName = item.name.replace("\t", " ").replace("\n", " ");
+            rows.add(safeName + "\t" + item.price + "\t" + item.image);
+        }
+        AppPrefs.putList(this, AppPrefs.KEY_DEMO_ITEMS, rows);
+    }
+
+    private void cancelDemoProcessing() {
+        if (demoProcessingTask != null) ui.removeCallbacks(demoProcessingTask);
+    }
+
+    private void showDemoShop() {
+        enterDemo();
+        loadDemoItems();
+        recomputeDemoTotal();
+        demoTotalView = null;
+        demoPayButton = null;
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(22), dp(16), dp(22), dp(14));
+        page.setBackgroundColor(bgColor());
+
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(text("주문", 26, primaryTextColor(), true), new LinearLayout.LayoutParams(0, -2, 1f));
+        MaterialButton edit = button("상품 편집", tonalColor(), accentColor(), 44);
+        edit.setOnClickListener(v -> showDemoEdit());
+        top.addView(edit);
+        page.addView(top);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setPadding(dp(4), dp(8), dp(4), dp(4));
+        scroll.addView(grid);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        if (demoItems.isEmpty()) {
+            TextView empty = text("등록된 상품이 없습니다.\n상품 편집에서 추가하세요.", 17, mutedTextColor(), false);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, dp(36), 0, 0);
+            grid.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            int columns = demoItems.size() == 1 ? 1 : 2;
+            LinearLayout row = null;
+            for (int i = 0; i < demoItems.size(); i++) {
+                if (i % columns == 0) {
+                    row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+                    if (i > 0) rowParams.topMargin = dp(8);
+                    grid.addView(row, rowParams);
+                }
+                MaterialCardView tile = makeDemoTile(demoItems.get(i));
+                LinearLayout.LayoutParams tileParams = weight();
+                if (i % columns == 1) tileParams.leftMargin = dp(8);
+                row.addView(tile, tileParams);
+            }
+            if (columns == 2 && demoItems.size() % 2 == 1 && row != null) {
+                View spacer = new View(this);
+                LinearLayout.LayoutParams spacerParams = weight();
+                spacerParams.leftMargin = dp(8);
+                row.addView(spacer, spacerParams);
+            }
+        }
+
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams bottomParams = new LinearLayout.LayoutParams(-1, -2);
+        bottomParams.topMargin = dp(6);
+        demoTotalView = text(demoTotalLabel(), 20, primaryTextColor(), true);
+        demoTotalView.setGravity(Gravity.CENTER);
+        bottom.addView(demoTotalView);
+        demoPayButton = button("주문 내역 보기", accentColor(), bgColor(), 62);
+        demoPayButton.setTextSize(19);
+        demoPayButton.setOnClickListener(v -> {
+            if (demoTotal > 0) showDemoOrder();
+            else toast("상품을 선택하세요.");
+        });
+        LinearLayout.LayoutParams payParams = new LinearLayout.LayoutParams(-1, -2);
+        payParams.topMargin = dp(8);
+        bottom.addView(demoPayButton, payParams);
+        page.addView(bottom, bottomParams);
+
+        setContentView(page);
+        configureSystemBars(true);
+        updateDemoBar();
+    }
+
+    private View demoThumb(DemoItem item) {
+        if (item.image != null && !item.image.isEmpty()) {
+            ImageView image = new ImageView(this);
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            try {
+                image.setImageURI(Uri.parse(item.image));
+                return image;
+            } catch (Exception ignored) { }
+        }
+        TextView placeholder = text(item.name.isEmpty() ? "?" : item.name.substring(0, 1),
+            30, accentColor(), true);
+        placeholder.setGravity(Gravity.CENTER);
+        return placeholder;
+    }
+
+    private MaterialCardView makeDemoTile(DemoItem item) {
+        MaterialCardView tile = new MaterialCardView(this);
+        tile.setRadius(dp(16));
+        tile.setCardBackgroundColor(panelColor());
+        tile.setStrokeWidth(dp(1));
+        tile.setStrokeColor(borderColor());
+        tile.setMinimumHeight(dp(132));
+        tile.setClickable(true);
+        tile.setFocusable(true);
+        tile.setRippleColor(android.content.res.ColorStateList.valueOf(0x33ffffff));
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.setPadding(dp(10), dp(10), dp(10), dp(10));
+        content.addView(demoThumb(item), new LinearLayout.LayoutParams(-1, dp(62)));
+        TextView name = text(item.name, 16, primaryTextColor(), true);
+        name.setGravity(Gravity.CENTER);
+        name.setMaxLines(1);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(-1, -2);
+        nameParams.topMargin = dp(6);
+        content.addView(name, nameParams);
+        TextView price = text(money(item.price), 17, accentColor(), true);
+        price.setGravity(Gravity.CENTER);
+        content.addView(price);
+        TextView badge = text("", 15, accentColor(), true);
+        badge.setGravity(Gravity.CENTER);
+        int initialQty = demoCartQty(item);
+        badge.setVisibility(initialQty > 0 ? View.VISIBLE : View.GONE);
+        if (initialQty > 0) badge.setText("×" + initialQty + " 선택됨");
+        LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(-1, -2);
+        badgeParams.topMargin = dp(2);
+        content.addView(badge, badgeParams);
+        tile.addView(content, new FrameLayout.LayoutParams(-1, -1));
+        tile.setOnClickListener(v -> {
+            demoCartAdd(item, 1);
+            int qty = demoCartQty(item);
+            badge.setVisibility(qty > 0 ? View.VISIBLE : View.GONE);
+            badge.setText(qty > 0 ? "×" + qty + " 선택됨" : "");
+            updateDemoBar();
+        });
+        return tile;
+    }
+
+    private int demoCartQty(DemoItem item) {
+        Integer qty = demoCart.get(item.name);
+        return qty == null ? 0 : qty;
+    }
+
+    private int demoCartCount() {
+        int count = 0;
+        for (int qty : demoCart.values()) count += qty;
+        return count;
+    }
+
+    private String demoTotalLabel() {
+        return "합계 " + money(demoTotal) + " · " + demoCartCount() + "개";
+    }
+
+    private void demoCartAdd(DemoItem item, int delta) {
+        int qty = demoCartQty(item) + delta;
+        if (qty <= 0) demoCart.remove(item.name);
+        else demoCart.put(item.name, qty);
+        recomputeDemoTotal();
+    }
+
+    private void recomputeDemoTotal() {
+        demoTotal = 0;
+        java.util.Iterator<java.util.Map.Entry<String, Integer>> it = demoCart.entrySet().iterator();
+        while (it.hasNext()) {
+            java.util.Map.Entry<String, Integer> entry = it.next();
+            DemoItem match = null;
+            for (DemoItem item : demoItems) {
+                if (item.name.equals(entry.getKey())) { match = item; break; }
+            }
+            if (match == null) it.remove();
+            else demoTotal += match.price * entry.getValue();
+        }
+    }
+
+    private void clearDemoCart() {
+        demoCart.clear();
+        demoTotal = 0;
+    }
+
+    private void updateDemoBar() {
+        if (demoTotalView != null) demoTotalView.setText(demoTotalLabel());
+        if (demoPayButton != null) {
+            demoPayButton.setEnabled(demoTotal > 0);
+            demoPayButton.setAlpha(demoTotal > 0 ? 1f : 0.45f);
+        }
+    }
+
+    private void showDemoOrder() {
+        enterDemo();
+        loadDemoItems();
+        recomputeDemoTotal();
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(22), dp(16), dp(22), dp(14));
+        page.setBackgroundColor(bgColor());
+
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        MaterialButton back = iconButton(getDrawable(R.drawable.ic_arrow_back), "주문으로 돌아가기", 46);
+        back.setOnClickListener(v -> showDemoShop());
+        top.addView(back);
+        TextView title = text("주문 내역", 26, primaryTextColor(), true);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1f);
+        titleParams.leftMargin = dp(8);
+        top.addView(title, titleParams);
+        page.addView(top);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(4), dp(10), dp(4), dp(4));
+        scroll.addView(list);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        int shown = 0;
+        for (DemoItem item : demoItems) {
+            int qty = demoCartQty(item);
+            if (qty <= 0) continue;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(10), dp(12), dp(10));
+            android.graphics.drawable.GradientDrawable rowBg = new android.graphics.drawable.GradientDrawable();
+            rowBg.setColor(panelColor());
+            rowBg.setCornerRadius(dp(14));
+            rowBg.setStroke(dp(1), borderColor());
+            row.setBackground(rowBg);
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+            if (shown > 0) rowParams.topMargin = dp(8);
+            shown++;
+
+            row.addView(demoThumb(item), new LinearLayout.LayoutParams(dp(52), dp(52)));
+
+            LinearLayout middle = new LinearLayout(this);
+            middle.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams middleParams = new LinearLayout.LayoutParams(0, -2, 1f);
+            middleParams.leftMargin = dp(10);
+            row.addView(middle, middleParams);
+            TextView name = text(item.name, 17, primaryTextColor(), true);
+            name.setMaxLines(1);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            middle.addView(name);
+            middle.addView(text(money(item.price) + " / 개", 13, mutedTextColor(), false));
+
+            LinearLayout stepper = new LinearLayout(this);
+            stepper.setOrientation(LinearLayout.HORIZONTAL);
+            stepper.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams stepperParams = new LinearLayout.LayoutParams(-1, -2);
+            stepperParams.topMargin = dp(6);
+            middle.addView(stepper, stepperParams);
+            MaterialButton minus = button("-", tonalColor(), primaryTextColor(), 44);
+            minus.setTextSize(20);
+            minus.setOnClickListener(v -> { demoCartAdd(item, -1); showDemoOrder(); });
+            stepper.addView(minus, new LinearLayout.LayoutParams(dp(48), dp(44)));
+            TextView qtyView = text(String.valueOf(qty), 18, primaryTextColor(), true);
+            qtyView.setGravity(Gravity.CENTER);
+            stepper.addView(qtyView, new LinearLayout.LayoutParams(dp(44), -2));
+            MaterialButton plus = button("+", tonalColor(), primaryTextColor(), 44);
+            plus.setTextSize(20);
+            plus.setOnClickListener(v -> { demoCartAdd(item, 1); showDemoOrder(); });
+            stepper.addView(plus, new LinearLayout.LayoutParams(dp(48), dp(44)));
+
+            TextView lineTotal = text(money(item.price * qty), 17, accentColor(), true);
+            lineTotal.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+            LinearLayout.LayoutParams lineTotalParams = new LinearLayout.LayoutParams(dp(84), -2);
+            lineTotalParams.leftMargin = dp(8);
+            row.addView(lineTotal, lineTotalParams);
+
+            list.addView(row, rowParams);
+        }
+
+        if (shown == 0) {
+            TextView empty = text("선택한 상품이 없습니다.\n주문 화면에서 상품을 담아 주세요.", 17, mutedTextColor(), false);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, dp(36), 0, 0);
+            list.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams bottomParams = new LinearLayout.LayoutParams(-1, -2);
+        bottomParams.topMargin = dp(6);
+        TextView summary = text("총 " + demoCartCount() + "개 · 합계 " + money(demoTotal), 20, primaryTextColor(), true);
+        summary.setGravity(Gravity.CENTER);
+        bottom.addView(summary);
+        MaterialButton more = button("계속 주문하기", tonalColor(), primaryTextColor(), 54);
+        more.setTextSize(17);
+        more.setOnClickListener(v -> showDemoShop());
+        LinearLayout.LayoutParams moreParams = new LinearLayout.LayoutParams(-1, -2);
+        moreParams.topMargin = dp(8);
+        bottom.addView(more, moreParams);
+        MaterialButton pay = button("결제하기", accentColor(), bgColor(), 62);
+        pay.setTextSize(19);
+        pay.setEnabled(demoTotal > 0);
+        pay.setAlpha(demoTotal > 0 ? 1f : 0.45f);
+        pay.setOnClickListener(v -> {
+            if (demoTotal > 0) showDemoPayment();
+            else toast("상품을 선택하세요.");
+        });
+        LinearLayout.LayoutParams payParams = new LinearLayout.LayoutParams(-1, -2);
+        payParams.topMargin = dp(8);
+        bottom.addView(pay, payParams);
+        page.addView(bottom, bottomParams);
+
+        setContentView(page);
+        configureSystemBars(true);
+    }
+
+    private void showDemoPayment() {
+        enterDemo();
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setGravity(Gravity.CENTER);
+        page.setPadding(dp(24), dp(16), dp(24), dp(16));
+        page.setBackgroundColor(bgColor());
+
+        TextView title = text("결제하기", 26, primaryTextColor(), true);
+        title.setGravity(Gravity.CENTER);
+        page.addView(title);
+        TextView total = text(money(demoTotal), 40, primaryTextColor(), true);
+        total.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams totalParams = new LinearLayout.LayoutParams(-1, -2);
+        totalParams.topMargin = dp(10);
+        page.addView(total, totalParams);
+        TextView sub = text("결제 수단을 선택해 주세요", 15, mutedTextColor(), false);
+        sub.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(-1, -2);
+        subParams.topMargin = dp(6);
+        page.addView(sub, subParams);
+
+        MaterialCardView cardTile = makeMethodTile("신용카드", "IC · MS 카드", cardIconView(), () -> {
+            demoSelectedMethod = "카드";
+            showDemoReaderWait();
+        });
+        LinearLayout.LayoutParams cardTileParams = new LinearLayout.LayoutParams(-1, -2);
+        cardTileParams.topMargin = dp(20);
+        page.addView(cardTile, cardTileParams);
+
+        setContentView(page);
+        configureSystemBars(true);
+    }
+
+    private MaterialCardView makeMethodTile(String title, String sub, View icon, Runnable action) {
+        MaterialCardView tile = new MaterialCardView(this);
+        tile.setRadius(dp(18));
+        tile.setCardBackgroundColor(tonalColor());
+        tile.setMinimumHeight(dp(118));
+        tile.setClickable(true);
+        tile.setFocusable(true);
+        tile.setRippleColor(android.content.res.ColorStateList.valueOf(0x33ffffff));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(22), dp(18), dp(22), dp(18));
+
+        FrameLayout iconBox = new FrameLayout(this);
+        FrameLayout.LayoutParams iconIconParams = new FrameLayout.LayoutParams(-2, -2);
+        iconIconParams.gravity = Gravity.CENTER;
+        iconBox.addView(icon, iconIconParams);
+        row.addView(iconBox, new LinearLayout.LayoutParams(dp(96), dp(72)));
+
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        labels.addView(text(title, 24, primaryTextColor(), true));
+        TextView subView = text(sub, 15, mutedTextColor(), false);
+        LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(-1, -2);
+        subParams.topMargin = dp(4);
+        labels.addView(subView, subParams);
+        LinearLayout.LayoutParams labelsParams = new LinearLayout.LayoutParams(0, -2, 1f);
+        labelsParams.leftMargin = dp(14);
+        row.addView(labels, labelsParams);
+
+        TextView arrow = text("›", 30, mutedTextColor(), false);
+        arrow.setGravity(Gravity.CENTER);
+        row.addView(arrow, new LinearLayout.LayoutParams(dp(24), -2));
+
+        tile.addView(row, new FrameLayout.LayoutParams(-1, -1));
+        tile.setOnClickListener(v -> action.run());
+        return tile;
+    }
+
+    private View cardIconView() {
+        FrameLayout frame = new FrameLayout(this);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(accentColor());
+        bg.setCornerRadius(dp(8));
+        frame.setBackground(bg);
+        View stripe = new View(this);
+        stripe.setBackgroundColor(Color.BLACK);
+        FrameLayout.LayoutParams stripeParams = new FrameLayout.LayoutParams(-1, dp(10));
+        stripeParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        frame.addView(stripe, stripeParams);
+        View chip = new View(this);
+        chip.setBackgroundColor(Color.rgb(232, 200, 106));
+        FrameLayout.LayoutParams chipParams = new FrameLayout.LayoutParams(dp(26), dp(19));
+        chipParams.gravity = Gravity.BOTTOM | Gravity.START;
+        chipParams.leftMargin = dp(10);
+        chipParams.bottomMargin = dp(10);
+        frame.addView(chip, chipParams);
+        View line1 = new View(this);
+        line1.setBackgroundColor(Color.argb(200, 255, 255, 255));
+        FrameLayout.LayoutParams line1Params = new FrameLayout.LayoutParams(dp(36), dp(5));
+        line1Params.gravity = Gravity.BOTTOM | Gravity.START;
+        line1Params.leftMargin = dp(44);
+        line1Params.bottomMargin = dp(20);
+        frame.addView(line1, line1Params);
+        View line2 = new View(this);
+        line2.setBackgroundColor(Color.argb(160, 255, 255, 255));
+        FrameLayout.LayoutParams line2Params = new FrameLayout.LayoutParams(dp(26), dp(5));
+        line2Params.gravity = Gravity.BOTTOM | Gravity.START;
+        line2Params.leftMargin = dp(44);
+        line2Params.bottomMargin = dp(10);
+        frame.addView(line2, line2Params);
+        frame.setLayoutParams(new FrameLayout.LayoutParams(dp(84), dp(56)));
+        return frame;
+    }
+
+    private void showDemoReaderWait() {
+        enterDemo();
+        demoPaymentWaiting = true;
+        swipeKeyCount = 0;
+        lastSwipeKeyAt = 0;
+        boolean mobile = !"카드".equals(demoSelectedMethod);
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setGravity(Gravity.CENTER);
+        page.setPadding(dp(24), dp(16), dp(24), dp(16));
+        page.setBackgroundColor(bgColor());
+
+        TextView label = text(mobile ? demoSelectedMethod + " 결제" : "카드 결제", 15, mutedTextColor(), false);
+        label.setGravity(Gravity.CENTER);
+        page.addView(label);
+        TextView total = text(money(demoTotal), 40, primaryTextColor(), true);
+        total.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams totalParams = new LinearLayout.LayoutParams(-1, -2);
+        totalParams.topMargin = dp(8);
+        page.addView(total, totalParams);
+        demoWaitHintView = text(mobile ? "휴대폰을 리더기에 대주세요" : "카드를 넣어주세요", 18, primaryTextColor(), true);
+        demoWaitHintView.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(-1, -2);
+        hintParams.topMargin = dp(16);
+        page.addView(demoWaitHintView, hintParams);
+
+        LinearLayout.LayoutParams slotParams = new LinearLayout.LayoutParams(-1, dp(170));
+        slotParams.topMargin = dp(18);
+        page.addView(makeReaderSlot(mobile), slotParams);
+
+        TextView hint2 = text(mobile ? "휴대폰을 탭하거나 오른쪽으로 밀어보세요"
+            : "IC 카드는 빼고 다시 꽂거나, 오른쪽으로 밀어 긁어주세요", 13, mutedTextColor(), false);
+        hint2.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams hint2Params = new LinearLayout.LayoutParams(-1, -2);
+        hint2Params.topMargin = dp(14);
+        page.addView(hint2, hint2Params);
+
+        setContentView(page);
+        configureSystemBars(true);
+        startDemoCardPolling();
+    }
+
+    private LinearLayout makeReaderSlot(boolean mobile) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+
+        MaterialCardView track = new MaterialCardView(this);
+        track.setRadius(dp(14));
+        track.setCardBackgroundColor(Color.rgb(43, 47, 54));
+        track.setMinimumHeight(dp(120));
+        FrameLayout trackContent = new FrameLayout(this);
+        trackContent.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+        final MaterialCardView mock = new MaterialCardView(this);
+        mock.setRadius(dp(10));
+        mock.setCardBackgroundColor(mobile ? Color.rgb(30, 32, 38) : accentColor());
+        mock.setClickable(true);
+        FrameLayout mockContent = new FrameLayout(this);
+        mockContent.setPadding(dp(12), dp(10), dp(12), dp(10));
+        if (mobile) {
+            TextView phoneText = text("휴대폰", 16, Color.WHITE, true);
+            FrameLayout.LayoutParams phoneParams = new FrameLayout.LayoutParams(-2, -2);
+            phoneParams.gravity = Gravity.CENTER;
+            mockContent.addView(phoneText, phoneParams);
+        } else {
+            View stripe = new View(this);
+            stripe.setBackgroundColor(Color.BLACK);
+            FrameLayout.LayoutParams stripeParams = new FrameLayout.LayoutParams(-1, dp(10));
+            stripeParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            mockContent.addView(stripe, stripeParams);
+            View chip = new View(this);
+            chip.setBackgroundColor(Color.rgb(232, 200, 106));
+            FrameLayout.LayoutParams chipParams = new FrameLayout.LayoutParams(dp(40), dp(28));
+            chipParams.gravity = Gravity.BOTTOM | Gravity.START;
+            mockContent.addView(chip, chipParams);
+            TextView cardText = text("CARD", 15, Color.WHITE, true);
+            FrameLayout.LayoutParams cardTextParams = new FrameLayout.LayoutParams(-2, -2);
+            cardTextParams.gravity = Gravity.BOTTOM | Gravity.END;
+            mockContent.addView(cardText, cardTextParams);
+        }
+        mock.addView(mockContent, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams mockParams = new FrameLayout.LayoutParams(
+            mobile ? dp(120) : dp(190), dp(92));
+        mockParams.gravity = Gravity.CENTER;
+        trackContent.addView(mock, mockParams);
+        track.addView(trackContent, new FrameLayout.LayoutParams(-1, -1));
+
+        final float[] startX = {0f};
+        final float[] startY = {0f};
+        mock.setOnTouchListener((view, event) -> {
+            View parent = (View) view.getParent();
+            float maxX = Math.max(0f, (parent.getWidth() - view.getWidth()) / 2f - dp(12));
+            float maxY = Math.max(0f, (parent.getHeight() - view.getHeight()) / 2f - dp(8));
+            switch (event.getAction()) {
+                case MotionEvent.ACTION_DOWN:
+                    startX[0] = event.getRawX();
+                    startY[0] = event.getRawY();
+                    view.animate().cancel();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    float dx = event.getRawX() - startX[0];
+                    float dy = event.getRawY() - startY[0];
+                    view.setTranslationX(Math.max(0f, Math.min(dx, maxX)));
+                    view.setTranslationY(Math.max(0f, Math.min(dy, maxY)));
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    float movedX = view.getTranslationX();
+                    float movedY = view.getTranslationY();
+                    boolean dragged = movedX > dp(24) || movedY > dp(24);
+                    if (mobile) {
+                        if (!dragged || movedX > maxX * 0.4f || movedY > maxY * 0.4f) {
+                            startDemoProcessing(demoSelectedMethod);
+                        } else {
+                            view.animate().translationX(0f).translationY(0f).setDuration(200).start();
+                        }
+                    } else if (movedX > maxX * 0.55f || movedY > maxY * 0.55f) {
+                        startDemoProcessing(demoSelectedMethod);
+                    } else {
+                        view.animate().translationX(0f).translationY(0f).setDuration(200).start();
+                    }
+                    return true;
+                default:
+                    return false;
+            }
+        });
+        LinearLayout.LayoutParams trackParams = new LinearLayout.LayoutParams(-1, dp(120));
+        box.addView(track, trackParams);
+        return box;
+    }
+
+    private void onCardDetectedSignal() {
+        // IC-card presence signal is only valid for the card method.
+        if (!demoPaymentWaiting || !"카드".equals(demoSelectedMethod)) return;
+        if (demoWaitHintView != null) demoWaitHintView.setText("카드가 감지되었습니다");
+        try {
+            ToneGenerator tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 100);
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 150);
+        } catch (Exception ignored) { }
+        demoProcessingTask = () -> startDemoProcessing(demoSelectedMethod);
+        ui.postDelayed(demoProcessingTask, 700);
+    }
+
+    private long readCardEventTs(String name, long lastSeen) {
+        try {
+            java.io.File file = new java.io.File(getFilesDir(), name);
+            if (!file.exists()) return 0;
+            FileInputStream input = new FileInputStream(file);
+            byte[] buffer = new byte[64];
+            int read = input.read(buffer);
+            input.close();
+            if (read <= 0) return 0;
+            long ts = Long.parseLong(new String(buffer, 0, read).trim());
+            if (ts != lastSeen) Log.i("TossDemo", name + " ts=" + ts);
+            return ts;
+        } catch (Exception e) {
+            Log.i("TossDemo", name + " read failed: " + e);
+            return 0;
+        }
+    }
+
+    private void startDemoCardPolling() {
+        stopDemoCardPolling();
+        lastCardEventSeen = readCardEventTs("card_event.txt", 0);
+        lastCardEventMsSeen = readCardEventTs("card_event_ms.txt", 0);
+        demoPollTask = new Runnable() {
+            @Override public void run() {
+                if (!demoPaymentWaiting) return;
+                long ts = readCardEventTs("card_event.txt", lastCardEventSeen);
+                if (ts > lastCardEventSeen) {
+                    lastCardEventSeen = ts;
+                    onCardDetectedSignal();
+                    return;
+                }
+                long tsMs = readCardEventTs("card_event_ms.txt", lastCardEventMsSeen);
+                if (tsMs > lastCardEventMsSeen) {
+                    lastCardEventMsSeen = tsMs;
+                    onCardDetectedSignal();
+                    return;
+                }
+                ui.postDelayed(this, 500);
+            }
+        };
+        ui.postDelayed(demoPollTask, 500);
+    }
+
+    private void stopDemoCardPolling() {
+        if (demoPollTask != null) ui.removeCallbacks(demoPollTask);
+    }
+
+    private void startDemoSerialWatchers() {
+        stopDemoSerialWatchers();
+        demoSerialRunning = true;
+        String[] paths = {"/dev/ttyS3", "/dev/ttyS5", "/dev/ttyS6"};
+        for (String path : paths) {
+            Thread thread = new Thread(() -> watchSerialPath(path));
+            synchronized (demoSerialThreads) {
+                demoSerialThreads.add(thread);
+            }
+            thread.start();
+        }
+    }
+
+    private void stopDemoSerialWatchers() {
+        demoSerialRunning = false;
+        synchronized (demoSerialStreams) {
+            for (InputStream stream : demoSerialStreams) {
+                try { stream.close(); } catch (Exception ignored) { }
+            }
+            demoSerialStreams.clear();
+        }
+        synchronized (demoSerialThreads) {
+            demoSerialThreads.clear();
+        }
+    }
+
+    private void watchSerialPath(String path) {
+        InputStream input = null;
+        try {
+            input = new FileInputStream(path);
+            synchronized (demoSerialStreams) {
+                demoSerialStreams.add(input);
+            }
+            byte[] buffer = new byte[64];
+            Log.i("TossDemo", "serial open ok: " + path);
+            while (demoSerialRunning) {
+                int read = input.read(buffer);
+                if (read > 0) {
+                    Log.i("TossDemo", "serial bytes=" + read + " path=" + path);
+                    Arrays.fill(buffer, (byte) 0);
+                    runOnUiThread(() -> startDemoProcessing(demoSelectedMethod));
+                    break;
+                }
+                if (read < 0) break;
+            }
+        } catch (Exception e) {
+            Log.i("TossDemo", "serial open/read failed: " + path + " " + e);
+        } finally {
+            if (input != null) {
+                try { input.close(); } catch (Exception ignored) { }
+            }
+        }
+    }
+
+    private void startDemoProcessing(String method) {
+        if (!demoMode || !demoPaymentWaiting) return;
+        demoPaymentWaiting = false;
+        cancelDemoProcessing();
+        stopDemoSerialWatchers();
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setGravity(Gravity.CENTER);
+        page.setPadding(dp(24), dp(16), dp(24), dp(16));
+        page.setBackgroundColor(bgColor());
+
+        ProgressBar bar = new ProgressBar(this);
+        bar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(accentColor()));
+        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(dp(72), dp(72));
+        barParams.gravity = Gravity.CENTER_HORIZONTAL;
+        page.addView(bar, barParams);
+        TextView title = text("결제 처리 중입니다...", 24, primaryTextColor(), true);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(-1, -2);
+        titleParams.topMargin = dp(20);
+        page.addView(title, titleParams);
+        TextView sub = text(method + " · " + money(demoTotal), 16, mutedTextColor(), false);
+        sub.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(-1, -2);
+        subParams.topMargin = dp(8);
+        page.addView(sub, subParams);
+
+        final int amount = demoTotal;
+        demoProcessingTask = () -> {
+            if (demoMode) showDemoComplete(method, amount);
+        };
+        ui.postDelayed(demoProcessingTask, 1800);
+        setContentView(page);
+        configureSystemBars(true);
+    }
+
+    private void addDemoHistory(String method, int amount) {
+        String ts = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREA)
+            .format(new java.util.Date());
+        ArrayList<String> rows = AppPrefs.getList(this, AppPrefs.KEY_DEMO_HISTORY);
+        rows.add(0, ts + "\t" + method + "\t" + amount + "\t완료");
+        AppPrefs.putList(this, AppPrefs.KEY_DEMO_HISTORY, rows);
+    }
+
+    private void showDemoComplete(String method, int amount) {
+        enterDemo();
+        addDemoHistory(method, amount);
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setGravity(Gravity.CENTER);
+        page.setPadding(dp(24), dp(16), dp(24), dp(16));
+        page.setBackgroundColor(bgColor());
+
+        TextView check = text("✓", 84, accentColor(), true);
+        check.setGravity(Gravity.CENTER);
+        page.addView(check);
+        TextView title = text("결제가 완료되었습니다", 28, primaryTextColor(), true);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(-1, -2);
+        titleParams.topMargin = dp(10);
+        page.addView(title, titleParams);
+        TextView sub = text(method + " · " + money(amount), 17, mutedTextColor(), false);
+        sub.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(-1, -2);
+        subParams.topMargin = dp(8);
+        page.addView(sub, subParams);
+        MaterialButton again = button("처음으로", accentColor(), bgColor(), 62);
+        again.setTextSize(19);
+        again.setOnClickListener(v -> {
+            clearDemoCart();
+            showDemoShop();
+        });
+        LinearLayout.LayoutParams againParams = new LinearLayout.LayoutParams(-1, -2);
+        againParams.topMargin = dp(28);
+        againParams.leftMargin = dp(24);
+        againParams.rightMargin = dp(24);
+        page.addView(again, againParams);
+
+        setContentView(page);
+        configureSystemBars(true);
+    }
+
+    private void showDemoEdit() {
+        enterDemo();
+        loadDemoItems();
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(22), dp(16), dp(22), dp(14));
+        page.setBackgroundColor(bgColor());
+
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        MaterialButton back = iconButton(getDrawable(R.drawable.ic_arrow_back), "뒤로 가기", 46);
+        back.setOnClickListener(v -> showDemoShop());
+        top.addView(back);
+        TextView title = text("상품 관리", 26, primaryTextColor(), true);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, -2, 1f);
+        titleParams.leftMargin = dp(14);
+        top.addView(title, titleParams);
+        page.addView(top);
+
+        MaterialButton exit = button("초기화면으로 나가기", accentColor(), bgColor(), 54);
+        exit.setOnClickListener(v -> leaveDemo());
+        LinearLayout.LayoutParams exitParams = new LinearLayout.LayoutParams(-1, -2);
+        exitParams.topMargin = dp(14);
+        page.addView(exit, exitParams);
+
+        MaterialButton add = button("＋ 상품 추가", tonalColor(), primaryTextColor(), 54);
+        add.setOnClickListener(v -> showDemoAddDialog());
+        LinearLayout.LayoutParams addParams = new LinearLayout.LayoutParams(-1, -2);
+        addParams.topMargin = dp(8);
+        page.addView(add, addParams);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(4), dp(10), dp(4), dp(4));
+        scroll.addView(list);
+        LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(-1, 0, 1f);
+        scrollParams.topMargin = dp(6);
+        page.addView(scroll, scrollParams);
+
+        if (demoItems.isEmpty()) {
+            TextView empty = text("등록된 상품이 없습니다.", 16, mutedTextColor(), false);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, dp(30), 0, 0);
+            list.addView(empty);
+        }
+        for (int i = 0; i < demoItems.size(); i++) {
+            final int index = i;
+            DemoItem item = demoItems.get(i);
+            MaterialCardView row = new MaterialCardView(this);
+            row.setRadius(dp(14));
+            row.setCardBackgroundColor(panelColor());
+            row.setStrokeWidth(dp(1));
+            row.setStrokeColor(borderColor());
+            LinearLayout rowBox = new LinearLayout(this);
+            rowBox.setOrientation(LinearLayout.HORIZONTAL);
+            rowBox.setGravity(Gravity.CENTER_VERTICAL);
+            rowBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+            rowBox.addView(demoThumb(item), new LinearLayout.LayoutParams(dp(48), dp(48)));
+            LinearLayout labels = new LinearLayout(this);
+            labels.setOrientation(LinearLayout.VERTICAL);
+            labels.addView(text(item.name, 16, primaryTextColor(), true));
+            labels.addView(text(money(item.price), 14, mutedTextColor(), false));
+            LinearLayout.LayoutParams labelsParams = new LinearLayout.LayoutParams(0, -2, 1f);
+            labelsParams.leftMargin = dp(12);
+            rowBox.addView(labels, labelsParams);
+            MaterialButton del = button("삭제", tonalColor(), accentColor(), 44);
+            del.setMinWidth(dp(64));
+            del.setOnClickListener(v -> {
+                demoItems.remove(index);
+                saveDemoItems();
+                showDemoEdit();
+            });
+            rowBox.addView(del);
+            row.addView(rowBox);
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+            if (i > 0) rowParams.topMargin = dp(8);
+            list.addView(row, rowParams);
+        }
+
+        TextView historyTitle = text("결제 기록", 18, primaryTextColor(), true);
+        LinearLayout.LayoutParams historyTitleParams = new LinearLayout.LayoutParams(-1, -2);
+        historyTitleParams.topMargin = dp(16);
+        list.addView(historyTitle, historyTitleParams);
+        ArrayList<String> history = AppPrefs.getList(this, AppPrefs.KEY_DEMO_HISTORY);
+        if (history.isEmpty()) {
+            TextView empty = text("아직 결제 기록이 없습니다.", 14, mutedTextColor(), false);
+            LinearLayout.LayoutParams emptyParams = new LinearLayout.LayoutParams(-1, -2);
+            emptyParams.topMargin = dp(8);
+            list.addView(empty, emptyParams);
+        } else {
+            for (String row : history) {
+                String[] p = row.split("\t", -1);
+                String label = p.length >= 4
+                    ? p[0] + " · " + p[1] + " · " + money(parseDemoPrice(p[2])) + " · " + p[3]
+                    : row;
+                TextView rowView = text(label, 14, primaryTextColor(), false);
+                rowView.setPadding(dp(4), dp(6), dp(4), dp(6));
+                list.addView(rowView);
+            }
+            MaterialButton clear = button("결제 기록 지우기", tonalColor(), accentColor(), 44);
+            clear.setOnClickListener(v -> {
+                AppPrefs.putList(this, AppPrefs.KEY_DEMO_HISTORY, new ArrayList<>());
+                showDemoEdit();
+            });
+            LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(-1, -2);
+            clearParams.topMargin = dp(8);
+            list.addView(clear, clearParams);
+        }
+
+        setContentView(page);
+        configureSystemBars(false);
+    }
+
+    private void resetPendingItem() {
+        pendingItemName = "";
+        pendingItemPrice = 0;
+        pendingItemImage = "";
+    }
+
+    private void showDemoAddDialog() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(18), dp(6), dp(18), dp(2));
+        EditText nameEt = new EditText(this);
+        nameEt.setHint("상품명");
+        nameEt.setSingleLine(true);
+        nameEt.setText(pendingItemName);
+        form.addView(nameEt);
+        EditText priceEt = new EditText(this);
+        priceEt.setHint("가격(원)");
+        priceEt.setInputType(InputType.TYPE_CLASS_NUMBER);
+        priceEt.setSingleLine(true);
+        if (pendingItemPrice > 0) priceEt.setText(String.valueOf(pendingItemPrice));
+        LinearLayout.LayoutParams priceParams = new LinearLayout.LayoutParams(-1, -2);
+        priceParams.topMargin = dp(8);
+        form.addView(priceEt, priceParams);
+        TextView imageLabel = text(pendingItemImage.isEmpty() ? "이미지 없음" : "이미지 선택됨",
+            14, mutedTextColor(), false);
+        LinearLayout.LayoutParams imageLabelParams = new LinearLayout.LayoutParams(-1, -2);
+        imageLabelParams.topMargin = dp(10);
+        form.addView(imageLabel, imageLabelParams);
+        MaterialButton imageButton = button("이미지 선택", tonalColor(), primaryTextColor(), 48);
+        final AlertDialog[] dialogHolder = new AlertDialog[1];
+        imageButton.setOnClickListener(v -> {
+            pendingItemName = nameEt.getText().toString();
+            pendingItemPrice = parseDemoPrice(priceEt.getText().toString());
+            if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+            launchDemoImagePicker();
+        });
+        LinearLayout.LayoutParams imageBtnParams = new LinearLayout.LayoutParams(-1, -2);
+        imageBtnParams.topMargin = dp(8);
+        form.addView(imageButton, imageBtnParams);
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+            .setTitle("상품 추가")
+            .setView(form)
+            .setPositiveButton("저장", (d, which) -> {
+                String name = nameEt.getText().toString().trim();
+                if (name.isEmpty()) {
+                    toast("상품명을 입력하세요.");
+                    resetPendingItem();
+                    return;
+                }
+                demoItems.add(new DemoItem(name, parseDemoPrice(priceEt.getText().toString()), pendingItemImage));
+                saveDemoItems();
+                resetPendingItem();
+                showDemoEdit();
+            })
+            .setNegativeButton("취소", (d, which) -> resetPendingItem());
+        dialogHolder[0] = builder.show();
+    }
+
+    private void launchDemoImagePicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.setType("image/*");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try { startActivityForResult(intent, DEMO_IMAGE_REQUEST); }
+        catch (Exception e) { toast("이미지 선택기를 열 수 없습니다."); }
     }
 
     private MaterialButton button(String label, int background, int foreground, int height) {

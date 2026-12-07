@@ -1,0 +1,6 @@
+id=plf_card_detect
+name=PLF Card Detect (IC, no SunmiPayHardwareService)
+version=1.0
+versionCode=1
+author=Minho
+description=Root helper that polls the SP over ttyS3 (GetCardStatus SCC0) and broadcasts CARD_DETECTED when an IC card is present. No card data is read or stored.

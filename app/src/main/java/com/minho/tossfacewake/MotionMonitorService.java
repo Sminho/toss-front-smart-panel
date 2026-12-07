@@ -580,9 +580,11 @@ public final class MotionMonitorService extends Service {
             // Real movement forms a contiguous cluster; sensor noise is scattered.
             int largestFast = largestCluster(changedFastMap);
             int largestSlow = largestCluster(changedSlowMap);
+            // The slow (vs-reference) path alone is drift/AE-prone, so require
+            // some frame-to-frame corroboration before it can trigger.
             boolean motion = fastRatio >= 0.030
                 || (largestFast >= 10 && fastRatio >= 0.005)
-                || (largestSlow >= 12 && slowRatio >= 0.008);
+                || (largestSlow >= 12 && slowRatio >= 0.008 && largestFast >= 3);
             lastStats = "f=" + changedFast + " s=" + changedSlow
                 + " lf=" + largestFast + " ls=" + largestSlow
                 + " th=" + deltaFast + "/" + deltaSlow
@@ -592,7 +594,7 @@ public final class MotionMonitorService extends Service {
             if (!warmedUp) {
                 if (!motion) stableStreak++;
                 else stableStreak = 0;
-                if (stableStreak >= 3 || now - firstFrameAt >= 2000L) {
+                if (stableStreak >= 10 || now - firstFrameAt >= 5000L) {
                     warmedUp = true;
                     stableStreak = 0;
                     streak = 0;
@@ -604,7 +606,7 @@ public final class MotionMonitorService extends Service {
             }
             boolean triggered = false;
             if (motion) {
-                if (++streak >= 2) {
+                if (++streak >= 3) {
                     triggered = true;
                     streak = 0;
                 }
